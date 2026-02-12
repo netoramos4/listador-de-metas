@@ -1,40 +1,51 @@
 <?php
-$pasta = __DIR__;
+require_once __DIR__ . '/db.php';
+$db = get_db();
 
-// Função para carregar uma meta pelo número do arquivo
-function carregarMeta($pasta, $id) {
-    $arquivo = $pasta . "/" . $id . ".json";
-    if (file_exists($arquivo)) {
-        $json = file_get_contents($arquivo);
-        return json_decode($json, true);
+if (!$db) {
+    http_response_code(500);
+    echo "Erro de configuração: conexão com o banco não disponível. Verifique DB_DSN/DB_USER/DB_PASS.";
+    exit;
+}
+
+// Função para carregar uma meta diretamente do DB
+function carregarMeta($db, $id) {
+  $res = pg_query_params($db, 'SELECT id, nome, tipo, periodo_dias, data_cadastro, dias_restantes_ano FROM metas WHERE id = $1', [$id]);
+  if (!$res) return null;
+  $meta = pg_fetch_assoc($res);
+  if (!$meta) return null;
+  $diasRes = pg_query_params($db, 'SELECT dia, status FROM dias WHERE meta_id = $1 ORDER BY dia', [$id]);
+  $dias = [];
+  if ($diasRes) {
+    while ($row = pg_fetch_assoc($diasRes)) {
+      $dias[(string)$row['dia']] = ($row['status'] === 't' || $row['status'] === true);
     }
-    return null;
+  }
+  $meta['dias'] = $dias;
+  return $meta;
 }
 
 // Atualizar status de um dia
 if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["meta_id"], $_POST["dia"])) {
-    $metaId = intval($_POST["meta_id"]);
-    $dia = $_POST["dia"];
+  $metaId = intval($_POST["meta_id"]);
+  $dia = intval($_POST["dia"]);
 
-    $meta = carregarMeta($pasta, $metaId);
-    if ($meta && isset($meta["dias"][$dia])) {
-        $meta["dias"][$dia] = true; // marca como cumprido
-        file_put_contents($pasta . "/" . $metaId . ".json", json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-    }
+  $upd = $db->prepare('UPDATE dias SET status = true WHERE meta_id = :meta_id AND dia = :dia');
+  $upd->execute([':meta_id' => $metaId, ':dia' => $dia]);
 }
 
 // Seleção da meta
 $metaSelecionada = null;
 if (isset($_GET["meta_id"])) {
-    $metaSelecionada = carregarMeta($pasta, intval($_GET["meta_id"]));
+  $metaSelecionada = carregarMeta($db, intval($_GET["meta_id"]));
 }
 
-// Lista de metas disponíveis
-$arquivos = glob($pasta . "/*.json");
+// Lista de metas disponíveis (DB)
 $metasDisponiveis = [];
-foreach ($arquivos as $arquivo) {
-    $id = basename($arquivo, ".json");
-    $metasDisponiveis[$id] = carregarMeta($pasta, $id);
+$stmt = $db->query('SELECT id, nome FROM metas ORDER BY id');
+foreach ($stmt->fetchAll() as $row) {
+  $id = $row['id'];
+  $metasDisponiveis[$id] = ['nome' => $row['nome']];
 }
 ?>
 <!DOCTYPE html>

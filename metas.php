@@ -1,5 +1,12 @@
 <?php
-$pasta = __DIR__;
+require_once __DIR__ . '/db.php';
+$db = get_db();
+
+if (!$db) {
+  http_response_code(500);
+  echo "Erro de configuração: conexão com o banco não disponível. Verifique DB_DSN/DB_USER/DB_PASS.";
+  exit;
+}
 
 $novaMeta = null;
 
@@ -9,49 +16,41 @@ $fimAno = new DateTime($hoje->format("Y") . "-12-31");
 $intervalo = $hoje->diff($fimAno);
 $diasRestantesAno = $intervalo->days;
 
-// Função para obter o próximo número de arquivo
-function proximoNumeroArquivo($pasta) {
-    $arquivos = glob($pasta . "/*.json");
-    $numeros = [];
-
-    foreach ($arquivos as $arquivo) {
-        $nome = basename($arquivo, ".json");
-        if (is_numeric($nome)) {
-            $numeros[] = intval($nome);
-        }
-    }
-
-    if (empty($numeros)) {
-        return 1;
-    } else {
-        return max($numeros) + 1;
-    }
-}
-
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    $nome = $_POST["nome"] ?? "";
-    $tipo = $_POST["tipo"] ?? "";
-    $periodoDias = intval($_POST["periodo_dias"] ?? 0);
+  $nome = $_POST["nome"] ?? "";
+  $tipo = $_POST["tipo"] ?? "";
+  $periodoDias = intval($_POST["periodo_dias"] ?? 0);
 
-    // Data atual formatada
-    $dataCadastro = date("d/m/Y - H:i");
+  // Data atual formatada
+  $dataCadastroDisplay = date("d/m/Y - H:i");
+  $dataCadastroDb = date("Y-m-d H:i:s");
 
-    // Estrutura da meta
-    $novaMeta = [
-        "nome" => $nome,
-        "tipo" => $tipo,
-        "periodo_dias" => $periodoDias,
-        "data_cadastro" => $dataCadastro,
-        "dias_restantes_ano" => $diasRestantesAno
-    ];
+  // Estrutura da meta para exibir no modal
+  $novaMeta = [
+    "nome" => $nome,
+    "tipo" => $tipo,
+    "periodo_dias" => $periodoDias,
+    "data_cadastro" => $dataCadastroDisplay,
+    "dias_restantes_ano" => $diasRestantesAno
+  ];
 
-    // Define o próximo número de arquivo
-    $numeroArquivo = proximoNumeroArquivo($pasta);
-    $arquivoMeta = $pasta . "/" . $numeroArquivo . ".json";
-
-    // Salva meta em arquivo único numerado
-    file_put_contents($arquivoMeta, json_encode($novaMeta, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+  // Insere no banco e cria dias normalizados usando pg_*
+  $sql = 'INSERT INTO metas (nome, tipo, periodo_dias, data_cadastro, dias_restantes_ano)'
+    . ' VALUES ($1, $2, $3, $4, $5) RETURNING id';
+  $res = pg_query_params($db, $sql, [$nome, $tipo, $periodoDias, $dataCadastroDb, $diasRestantesAno]);
+  if (!$res) {
+    error_log('Falha ao inserir meta: ' . pg_last_error($db));
+    $novaMeta['error'] = 'Falha ao inserir no banco.';
+  } else {
+    $metaId = pg_fetch_result($res, 0, 0);
+    for ($i = 1; $i <= max(1, $periodoDias); $i++) {
+      $ok = pg_query_params($db, 'INSERT INTO dias (meta_id, dia, status) VALUES ($1, $2, false)', [$metaId, $i]);
+      if (!$ok) error_log('Falha ao inserir dia: ' . pg_last_error($db));
+    }
+    $novaMeta['id'] = $metaId;
+  }
 }
+
 ?>
 <!DOCTYPE html>
 <html lang="pt-br">
@@ -122,6 +121,21 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 
+<?php if ($novaMeta): ?>
+<script>
+  // Exibe o modal automaticamente após cadastro
+  var modal = new bootstrap.Modal(document.getElementById('confirmacaoModal'));
+  modal.show();
+
+  // Após fechar o modal, recarrega a página para limpar o formulário
+  document.getElementById('confirmacaoModal').addEventListener('hidden.bs.modal', function () {
+    window.location.href = window.location.pathname;
+  });
+</script>
+<?php endif; ?>
+
+</body>
+</html>
 <?php if ($novaMeta): ?>
 <script>
   // Exibe o modal automaticamente após cadastro
